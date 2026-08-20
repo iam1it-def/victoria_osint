@@ -11,6 +11,7 @@ __pycache__/
 *.db
 *.sqlite3
 .DS_Store
+*.tsbuildinfo
 data/
 build/
 apps/desktop/src-tauri/target/
