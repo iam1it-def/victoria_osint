@@ -1,0 +1,19 @@
+{
+  "name": "@victoria/desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "OSINT Victoria desktop shell — Tauri frame around the apps/web SPA plus a local FastAPI sidecar",
+  "scripts": {
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-shell": "^2.3.1"
+  }
+}

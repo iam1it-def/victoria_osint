@@ -1,0 +1,17 @@
+{
+  "name": "victoria",
+  "private": true,
+  "version": "0.1.0",
+  "description": "OSINT Victoria — correlation, provenance and case management for investigations",
+  "license": "SEE LICENSE IN LICENSE",
+  "workspaces": ["apps/web", "apps/desktop", "packages/*"],
+  "scripts": {
+    "dev:web": "npm run dev --workspace apps/web",
+    "build:web": "npm run build --workspace apps/web",
+    "typecheck": "npm run typecheck --workspace apps/web",
+    "lint": "npm run lint --workspace apps/web",
+    "dev:desktop": "npm run tauri:dev --workspace apps/desktop",
+    "build:desktop": "npm run tauri:build --workspace apps/desktop"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,115 @@
+name: Desktop release
+
+# Builds installable OSINT Victoria desktop bundles for macOS (Apple Silicon + Intel),
+# Windows and Linux, and publishes them to a GitHub Release so end users have a
+# per-OS download link. Triggered by pushing a tag like `desktop-v0.1.0`.
+#
+# Each job bundles the FastAPI backend as a PyInstaller sidecar binary *before*
+# invoking the Tauri build, matching what apps/desktop/src-tauri expects to find in
+# src-tauri/binaries/victoria-api-<target-triple>(.exe) (see tauri.conf.json's
+# `bundle.externalBin` and apps/api/victoria-api.spec).
+#
+# Builds are NOT code-signed or notarized — that needs paid Apple/Microsoft
+# certificates this repo does not have configured. Unsigned builds still install;
+# macOS Gatekeeper and Windows SmartScreen will warn on first launch (see
+# apps/desktop/README.md for the exact bypass steps to hand to testers).
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest # Apple Silicon runner
+            rust-target: aarch64-apple-darwin
+            sidecar-triple: aarch64-apple-darwin
+            tauri-args: "--target aarch64-apple-darwin"
+          - platform: macos-13 # Intel runner
+            rust-target: x86_64-apple-darwin
+            sidecar-triple: x86_64-apple-darwin
+            tauri-args: "--target x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            rust-target: x86_64-unknown-linux-gnu
+            sidecar-triple: x86_64-unknown-linux-gnu
+            tauri-args: ""
+          - platform: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            sidecar-triple: x86_64-pc-windows-msvc
+            tauri-args: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux webview/bundler deps
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libssl-dev file build-essential
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+
+      - name: Install root + web npm dependencies
+        run: npm install
+
+      # ---- Bundle the FastAPI backend as a PyInstaller sidecar ------------------
+      - name: Build Python sidecar
+        working-directory: apps/api
+        run: |
+          uv venv
+          uv pip install -e .
+          uv pip install pyinstaller
+          uv run pyinstaller victoria-api.spec --noconfirm
+
+      - name: Place sidecar for Tauri (Unix)
+        if: matrix.platform != 'windows-latest'
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp apps/api/dist/victoria-api \
+             "apps/desktop/src-tauri/binaries/victoria-api-${{ matrix.sidecar-triple }}"
+          chmod +x "apps/desktop/src-tauri/binaries/victoria-api-${{ matrix.sidecar-triple }}"
+
+      - name: Place sidecar for Tauri (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/desktop/src-tauri/binaries
+          Copy-Item apps/api/dist/victoria-api.exe `
+            "apps/desktop/src-tauri/binaries/victoria-api-${{ matrix.sidecar-triple }}.exe"
+
+      # ---- Build + bundle the Tauri app, publish to a GitHub Release ------------
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: "OSINT Victoria ${{ github.ref_name }}"
+          releaseBody: |
+            Desktop build of OSINT Victoria. Unsigned — see apps/desktop/README.md for
+            first-launch instructions on macOS (Gatekeeper) and Windows (SmartScreen).
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.tauri-args }}

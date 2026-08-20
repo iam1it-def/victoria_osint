@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Deny-by-default capability set for the main window. The sidecar is spawned from Rust at startup, not invoked via IPC, so the webview is granted no shell/fs/process permissions at all — only the four narrow custom commands this app actually defines.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    { "identifier": "core:app:default" }
+  ]
+}

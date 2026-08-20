@@ -1,0 +1,76 @@
+[project]
+name = "victoria-api"
+version = "0.1.0"
+description = "OSINT Victoria — correlation, provenance and case management backend"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
+classifiers = ["License :: Other/Proprietary License"]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic[email]>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20",           # local/offline profile
+    "alembic>=1.14",
+    "pyjwt>=2.9",
+    "argon2-cffi>=23.1",
+    "httpx>=0.27",
+    "structlog>=24.4",
+    "python-multipart>=0.0.12",
+    "cryptography>=43.0",
+    "weasyprint>=62.0",
+    "pyotp>=2.9",
+    "phonenumbers>=8.13",
+    "Pillow>=10.4",
+]
+
+[project.optional-dependencies]
+# Server profile only. Kept optional so `uv sync` works on a laptop with no build toolchain.
+server = ["asyncpg>=0.30", "redis>=5.2", "arq>=0.26"]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "piexif>=1.1.3",  # builds synthetic EXIF fixtures for image_forensics tests
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "TID"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106"]
+# FastAPI's dependency injection is expressed as call-in-default; B008 does not apply.
+"app/api/*" = ["B008"]
+# "token_type" is an OAuth field name, not a secret.
+"app/schemas/__init__.py" = ["S105"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# [D-7]/OPSEC: connectors must take their HTTP client from the runtime so that every
+# outbound request is proxied, rate-limited and audited. Importing httpx directly in a
+# connector defeats that, so it is banned outside the runtime itself.
+"httpx.get".msg = "Use the HttpClient provided by the connector runtime."
+"httpx.post".msg = "Use the HttpClient provided by the connector runtime."
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = []
+ignore_missing_imports = true
