@@ -11,6 +11,19 @@ node and edge traces back to the raw response that produced it**.
 > what's shipped, what's deferred and why — and [docs/ROADMAP.md](docs/ROADMAP.md) for
 > the original phased design this snapshot tracks against.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![No login required](docs/screenshots/01-cases.png) | ![Case list](docs/screenshots/07-cases-list.png) |
+| No login screen in the local profile — straight into the workspace | Cases workspace |
+| ![Correlation graph](docs/screenshots/02-graph.png) | ![Entity inspector](docs/screenshots/03-inspector.png) |
+| A username sweep resolved to 15 linked profiles across platforms | Entity inspector — confidence, provenance, notes, tags |
+| ![Connector credentials](docs/screenshots/05-credentials.png) | ![Security panel](docs/screenshots/04-security-toggle.png) |
+| Per-workspace connector credential vault | MFA + the local auth kill switch for testing |
+| ![Monitors](docs/screenshots/06-monitors.png) | |
+| Scheduled re-scans with diffing | |
+
 ## Documents
 
 | Document | Contents |
