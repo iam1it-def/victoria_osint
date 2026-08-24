@@ -138,6 +138,123 @@ async def test_bad_token_is_rejected(client: AsyncClient, path: str) -> None:
     assert resp.status_code == 401
 
 
+async def test_case_hard_delete_removes_everything(auth_client: AsyncClient) -> None:
+    case_id = (await auth_client.post("/v1/cases", json={"title": "Disposable"})).json()["id"]
+    await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "throwaway@example.com"})
+
+    # A plain DELETE archives, and the case is still visible in the list.
+    archived = await auth_client.delete(f"/v1/cases/{case_id}")
+    assert archived.status_code == 204
+    assert case_id in [c["id"] for c in (await auth_client.get("/v1/cases")).json()]
+
+    hard = await auth_client.delete(f"/v1/cases/{case_id}", params={"hard": "true"})
+    assert hard.status_code == 204
+    assert (await auth_client.get(f"/v1/cases/{case_id}")).status_code == 404
+    assert case_id not in [c["id"] for c in (await auth_client.get("/v1/cases")).json()]
+
+
+async def test_manual_relationship_create_and_delete(auth_client: AsyncClient) -> None:
+    case_id = (await auth_client.post("/v1/cases", json={"title": "Manual link"})).json()["id"]
+    a = (
+        await auth_client.post(
+            f"/v1/cases/{case_id}/entities", json={"value": "linkme@example.com"}
+        )
+    ).json()["id"]
+    b = (await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "9.9.9.9"})).json()[
+        "id"
+    ]
+
+    created = await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": a, "target_entity_id": b, "type": "related_to"},
+    )
+    assert created.status_code == 201, created.text
+    edge = created.json()
+    assert edge["method"] == "analyst_assertion"
+    assert edge["verdict"] == "confirmed"
+
+    graph = (await auth_client.get(f"/v1/cases/{case_id}/graph")).json()
+    assert len(graph["edges"]) == 1
+
+    # Re-creating the identical edge is idempotent, mirroring entity re-add.
+    again = await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": a, "target_entity_id": b, "type": "related_to"},
+    )
+    assert again.status_code == 201
+    assert again.json()["id"] == edge["id"]
+
+    removed = await auth_client.delete(f"/v1/relationships/{edge['id']}")
+    assert removed.status_code == 204
+    graph_after = (await auth_client.get(f"/v1/cases/{case_id}/graph")).json()
+    assert graph_after["edges"] == []
+    assert len(graph_after["nodes"]) == 2, "deleting the edge must not touch either entity"
+
+
+async def test_delete_entity_node_only_keeps_neighbours(auth_client: AsyncClient) -> None:
+    case_id = (await auth_client.post("/v1/cases", json={"title": "Node-only delete"})).json()["id"]
+    a = (
+        await auth_client.post(
+            f"/v1/cases/{case_id}/entities", json={"value": "keepme@example.com"}
+        )
+    ).json()["id"]
+    b = (await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "8.8.8.8"})).json()[
+        "id"
+    ]
+    await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": a, "target_entity_id": b, "type": "related_to"},
+    )
+
+    resp = await auth_client.delete(
+        f"/v1/cases/{case_id}/entities/{a}", params={"cascade": "false"}
+    )
+    assert resp.status_code == 204
+
+    graph = (await auth_client.get(f"/v1/cases/{case_id}/graph")).json()
+    assert [n["id"] for n in graph["nodes"]] == [b]
+    assert graph["edges"] == []
+
+
+async def test_delete_entity_cascade_removes_orphaned_branch(auth_client: AsyncClient) -> None:
+    case_id = (await auth_client.post("/v1/cases", json={"title": "Cascade delete"})).json()["id"]
+    seed = (
+        await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "root@example.com"})
+    ).json()["id"]
+    child = (
+        await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "child.example.com"})
+    ).json()["id"]
+    shared = (
+        await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "7.7.7.7"})
+    ).json()["id"]
+    await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": seed, "target_entity_id": child, "type": "derived_from"},
+    )
+    # `shared` is reachable both from the seed's branch and independently — it must survive.
+    await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": child, "target_entity_id": shared, "type": "related_to"},
+    )
+    other_seed = (
+        await auth_client.post(f"/v1/cases/{case_id}/entities", json={"value": "9.example.com"})
+    ).json()["id"]
+    await auth_client.post(
+        f"/v1/cases/{case_id}/relationships",
+        json={"source_entity_id": other_seed, "target_entity_id": shared, "type": "related_to"},
+    )
+
+    resp = await auth_client.delete(
+        f"/v1/cases/{case_id}/entities/{seed}", params={"cascade": "true"}
+    )
+    assert resp.status_code == 204
+
+    remaining = {
+        n["id"] for n in (await auth_client.get(f"/v1/cases/{case_id}/graph")).json()["nodes"]
+    }
+    assert remaining == {shared, other_seed}, "child had no other path in and must go with the seed"
+
+
 async def test_connector_catalogue_never_leaks_keys(auth_client: AsyncClient) -> None:
     resp = await auth_client.get("/v1/connectors")
     assert resp.status_code == 200

@@ -22,6 +22,76 @@ interface Props {
   onClose: () => void;
 }
 
+/** Delete-entity controls shared by the node inspector: two distinct blast radii, because
+ * "delete this" is ambiguous the moment the node has neighbours. */
+function DeleteEntitySection({
+  caseId,
+  node,
+  onClose,
+}: {
+  caseId: string;
+  node: GraphNode;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+
+  const deleteEntity = useMutation({
+    mutationFn: (cascade: boolean) => api.cases.deleteEntity(caseId, node.id, cascade),
+    onSuccess: () => {
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ["graph", caseId] });
+      void queryClient.invalidateQueries({ queryKey: ["case-stats", caseId] });
+      onClose();
+    },
+    onError: (err: unknown) => {
+      setError(err instanceof ApiError ? err.message : "Could not remove this entity.");
+    },
+  });
+
+  return (
+    <Section title="Remove from graph">
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            if (window.confirm(`Remove "${node.value}"? Its own connections go with it — every other entity stays on the graph.`)) {
+              deleteEntity.mutate(false);
+            }
+          }}
+          disabled={deleteEntity.isPending}
+          className="rounded border border-rose-800 px-3 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-900/20 disabled:opacity-40"
+        >
+          Remove this node
+          <span className="block text-[10px] text-slate-500">
+            Deletes it and its edges. Everything it was connected to stays.
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (
+              window.confirm(
+                `Remove "${node.value}" and every branch that exists only because of it? Any entity still reachable another way is kept.`,
+              )
+            ) {
+              deleteEntity.mutate(true);
+            }
+          }}
+          disabled={deleteEntity.isPending}
+          className="rounded border border-rose-800 px-3 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-900/20 disabled:opacity-40"
+        >
+          Remove node + orphaned branch
+          <span className="block text-[10px] text-slate-500">
+            Also deletes anything discovered only through this node.
+          </span>
+        </button>
+        {error && <p className="text-[11px] text-rose-400">{error}</p>}
+      </div>
+    </Section>
+  );
+}
+
 export function NodeInspector({ caseId, node, edge, onClose }: Props) {
   if (edge) {
     return <EdgeInspectorPanel caseId={caseId} edge={edge} onClose={onClose} />;
@@ -147,6 +217,8 @@ function NodeInspectorPanel({
       <Section title="Notes">
         <NotesEditor caseId={caseId} entityId={node.id} />
       </Section>
+
+      <DeleteEntitySection caseId={caseId} node={node} onClose={onClose} />
     </aside>
   );
 }
@@ -168,6 +240,7 @@ function EdgeInspectorPanel({
 }) {
   const queryClient = useQueryClient();
   const [verdictError, setVerdictError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const setVerdict = useMutation({
     mutationFn: (verdict: Verdict) => api.verdicts.set(edge.id, verdict),
@@ -180,6 +253,20 @@ function EdgeInspectorPanel({
     },
     onError: (error: unknown) => {
       setVerdictError(error instanceof ApiError ? error.message : "Could not update the verdict.");
+    },
+  });
+
+  const deleteEdge = useMutation({
+    mutationFn: () => api.relationships.remove(edge.id),
+    onSuccess: () => {
+      setDeleteError(null);
+      void queryClient.invalidateQueries({ queryKey: ["graph", caseId] });
+      onClose();
+    },
+    onError: (error: unknown) => {
+      setDeleteError(
+        error instanceof ApiError ? error.message : "Could not remove this relationship.",
+      );
     },
   });
 
@@ -251,6 +338,25 @@ function EdgeInspectorPanel({
 
       <Section title="Notes">
         <NotesEditor caseId={caseId} relationshipId={edge.id} />
+      </Section>
+
+      <Section title="Remove from graph">
+        <button
+          type="button"
+          onClick={() => {
+            if (window.confirm("Remove this relationship? Both entities it connects are kept.")) {
+              deleteEdge.mutate();
+            }
+          }}
+          disabled={deleteEdge.isPending}
+          className="w-full rounded border border-rose-800 px-3 py-1.5 text-left text-xs text-rose-400 hover:bg-rose-900/20 disabled:opacity-40"
+        >
+          Delete relationship
+          <span className="block text-[10px] text-slate-500">
+            Cuts this connection only. Neither entity is removed.
+          </span>
+        </button>
+        {deleteError && <p className="mt-2 text-[11px] text-rose-400">{deleteError}</p>}
       </Section>
     </aside>
   );

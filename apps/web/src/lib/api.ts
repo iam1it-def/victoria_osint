@@ -11,6 +11,7 @@
 import type {
   Case,
   CaseStats,
+  CaseStatus,
   Connector,
   Credential,
   EntityDetail,
@@ -169,6 +170,8 @@ export const api = {
     stats: (id: string) => request<CaseStats>(`/cases/${id}/stats`),
     create: (title: string, description = "") =>
       request<Case>("/cases", { method: "POST", body: JSON.stringify({ title, description }) }),
+    setStatus: (id: string, status: CaseStatus) =>
+      request<Case>(`/cases/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
     graph: (id: string, minConfidence = 0) =>
       request<Graph>(`/cases/${id}/graph?min_confidence=${minConfidence}`),
     addEntity: (caseId: string, value: string) =>
@@ -178,6 +181,31 @@ export const api = {
       }),
     entityDetail: (caseId: string, entityId: string) =>
       request<EntityDetail>(`/cases/${caseId}/entities/${entityId}`),
+    /** Permanently delete a case and everything in it. There is no undo. */
+    remove: (id: string) => request<void>(`/cases/${id}?hard=true`, { method: "DELETE" }),
+    /**
+     * Remove an entity from the graph. `cascade: false` (default) removes only this node
+     * and its own edges, leaving every other entity in place, now possibly standing alone.
+     * `cascade: true` also removes any entity that would be left with no remaining path
+     * back to another node — a branch that only existed because of this one.
+     */
+    deleteEntity: (caseId: string, entityId: string, cascade: boolean) =>
+      request<void>(`/cases/${caseId}/entities/${entityId}?cascade=${cascade}`, {
+        method: "DELETE",
+      }),
+    createRelationship: (
+      caseId: string,
+      body: { sourceEntityId: string; targetEntityId: string; type: string; confidence?: number },
+    ) =>
+      request<GraphEdge>(`/cases/${caseId}/relationships`, {
+        method: "POST",
+        body: JSON.stringify({
+          source_entity_id: body.sourceEntityId,
+          target_entity_id: body.targetEntityId,
+          type: body.type,
+          confidence: body.confidence,
+        }),
+      }),
   },
 
   connectors: {
@@ -241,6 +269,12 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ verdict }),
       }),
+  },
+
+  relationships: {
+    /** Cut a single edge without touching either entity it connects. */
+    remove: (relationshipId: string) =>
+      request<void>(`/relationships/${relationshipId}`, { method: "DELETE" }),
   },
 
   monitors: {

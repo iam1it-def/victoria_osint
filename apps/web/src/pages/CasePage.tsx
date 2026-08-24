@@ -3,13 +3,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
+import { CaseStatusMenu } from "../components/CaseStatusMenu";
 import { CredentialsModal } from "../components/CredentialsModal";
 import { GraphCanvas, entityColor } from "../components/GraphCanvas";
+import { LinkEntitiesModal } from "../components/LinkEntitiesModal";
 import { MonitorsModal } from "../components/MonitorsModal";
 import { NodeInspector } from "../components/NodeInspector";
 import { ApiError, api, caseEventsUrl } from "../lib/api";
 import { useGraphView } from "../lib/store";
 import type { CaseEvent, Graph, GraphEdge, GraphNode, RunStatus } from "../lib/types";
+import type { Connection } from "@xyflow/react";
 
 type ExportFormat = "json" | "graphml" | "csv" | "maltego" | "report-html" | "report-pdf";
 
@@ -48,6 +51,9 @@ export function CasePage() {
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [monitorsOpen, setMonitorsOpen] = useState(false);
+  const [pendingLink, setPendingLink] = useState<{ source: GraphNode; target: GraphNode } | null>(
+    null,
+  );
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   // View state is per-case: carrying a selection or filter across cases would show the
@@ -278,6 +284,15 @@ export function CasePage() {
     if (edge) setSelectedNode(null);
   };
 
+  // Manual linking: an analyst drags from one node's handle to another on the canvas.
+  // React Flow just reports the two node ids — the type/confirmation step lives in the modal.
+  const handleConnect = (connection: Connection) => {
+    if (!connection.source || !connection.target || connection.source === connection.target) return;
+    const sourceNode = graphQuery.data?.nodes.find((n) => n.id === connection.source);
+    const targetNode = graphQuery.data?.nodes.find((n) => n.id === connection.target);
+    if (sourceNode && targetNode) setPendingLink({ source: sourceNode, target: targetNode });
+  };
+
   const handleExport = async (format: ExportFormat) => {
     setExportMenuOpen(false);
     setExportingFormat(format);
@@ -300,9 +315,12 @@ export function CasePage() {
       <header className="border-b border-surface-border px-6 py-4">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold text-slate-100">
-              {caseQuery.data?.title ?? "Loading case…"}
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-semibold text-slate-100">
+                {caseQuery.data?.title ?? "Loading case…"}
+              </h1>
+              {caseQuery.data && <CaseStatusMenu caseId={caseId} status={caseQuery.data.status} />}
+            </div>
             {caseQuery.data?.description && (
               <p className="mt-0.5 text-xs text-slate-500">{caseQuery.data.description}</p>
             )}
@@ -320,36 +338,40 @@ export function CasePage() {
           className="mt-4 flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
+            // Enter/submit runs the actual search — this is the action analysts expect
+            // when they type a selector and hit Enter. Plain "Add" (no connectors, no
+            // relationship cards) is a deliberate secondary action, not the default.
             const value = selector.trim();
-            if (value) addEntity.mutate(value);
+            if (value && !runActive) investigate.mutate(value);
           }}
         >
           <input
             value={selector}
             onChange={(event) => setSelector(event.target.value)}
-            placeholder="Add a selector — email, domain, username, IP, phone, wallet…"
+            placeholder="Search a selector — email, domain, username, IP, phone, wallet…"
             className="min-w-[320px] flex-1 rounded border border-surface-border bg-surface-raised px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
             // The server infers the type from the value's shape; no type picker needed.
             aria-label="Selector"
           />
           <button
             type="submit"
-            disabled={addEntity.isPending || selector.trim() === ""}
+            disabled={investigate.isPending || runActive || selector.trim() === ""}
+            title="Runs the correlation engine against this selector using every enabled connector and draws the resulting relationship cards."
             className="rounded bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40"
           >
-            {addEntity.isPending ? "Adding…" : "Add"}
+            {investigate.isPending ? "Starting…" : "Search"}
           </button>
           <button
             type="button"
             onClick={() => {
               const value = selector.trim();
-              if (value) investigate.mutate(value);
+              if (value) addEntity.mutate(value);
             }}
-            disabled={investigate.isPending || runActive || selector.trim() === ""}
-            title="Runs the correlation engine against this selector using every enabled connector."
-            className="rounded border border-sky-600 px-4 py-2 text-sm font-medium text-sky-400 hover:bg-sky-600/10 disabled:opacity-40"
+            disabled={addEntity.isPending || selector.trim() === ""}
+            title="Adds this selector to the graph as a bare node without running any connectors."
+            className="rounded border border-surface-border px-4 py-2 text-sm font-medium text-slate-300 hover:bg-surface-raised disabled:opacity-40"
           >
-            {investigate.isPending ? "Starting…" : "Investigate"}
+            {addEntity.isPending ? "Adding…" : "Add only"}
           </button>
 
           <div className="relative" ref={exportMenuRef}>
@@ -495,6 +517,7 @@ export function CasePage() {
               selectedEdgeId={liveSelectedEdge?.id ?? null}
               onSelect={handleSelect}
               onSelectEdge={handleSelectEdge}
+              onConnect={handleConnect}
             />
           )}
         </div>
@@ -522,6 +545,15 @@ export function CasePage() {
           nodes={graphQuery.data?.nodes ?? []}
           initialEntityId={selectedNodeId}
           onClose={() => setMonitorsOpen(false)}
+        />
+      )}
+
+      {pendingLink && (
+        <LinkEntitiesModal
+          caseId={caseId}
+          source={pendingLink.source}
+          target={pendingLink.target}
+          onClose={() => setPendingLink(null)}
         />
       )}
     </div>

@@ -27,6 +27,24 @@ export type EntityType =
 export type CaseStatus = "open" | "archived" | "closed";
 export type Verdict = "unset" | "confirmed" | "rejected";
 
+/** Mirrors `RelationshipType` in `app/models/enums.py` — kept in sync by hand until
+ * codegen from OpenAPI lands ([D-1]). */
+export const RELATIONSHIP_TYPES = [
+  "related_to",
+  "resolves_to",
+  "registered_by",
+  "same_owner_as",
+  "linked_account",
+  "hosted_on",
+  "issued_for",
+  "member_of",
+  "mentions",
+  "transacted_with",
+  "appears_in",
+  "derived_from",
+] as const;
+export type RelationshipTypeValue = (typeof RELATIONSHIP_TYPES)[number];
+
 export interface User {
   id: string;
   email: string;

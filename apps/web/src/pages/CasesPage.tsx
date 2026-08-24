@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { CaseStatusMenu } from "../components/CaseStatusMenu";
 import { api } from "../lib/api";
 
 export function CasesPage() {
@@ -20,6 +21,11 @@ export function CasesPage() {
       // Straight into the new case — the next action is always "start investigating".
       navigate(`/cases/${created.id}`);
     },
+  });
+
+  const deleteCase = useMutation({
+    mutationFn: (id: string) => api.cases.remove(id),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["cases"] }),
   });
 
   return (
@@ -59,23 +65,43 @@ export function CasesPage() {
           <p className="text-sm text-slate-500">No cases yet. Create one above to begin.</p>
         )}
         {casesQuery.data?.map((item) => (
-          <Link
+          <div
             key={item.id}
-            to={`/cases/${item.id}`}
-            className="block rounded border border-surface-border bg-surface-raised px-4 py-3 transition hover:border-sky-600"
+            className="group flex items-center gap-2 rounded border border-surface-border bg-surface-raised px-4 py-3 transition hover:border-sky-600"
           >
-            <div className="flex items-baseline justify-between gap-4">
-              <span className="font-medium text-slate-100">{item.title}</span>
-              <span className="text-xs text-slate-500">
-                {new Date(item.updated_at).toLocaleDateString()}
-              </span>
-            </div>
-            <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
-              <span className="uppercase tracking-wide">{item.status}</span>
-              <span>priority {item.priority}</span>
-            </div>
-          </Link>
+            <Link to={`/cases/${item.id}`} className="min-w-0 flex-1">
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="font-medium text-slate-100">{item.title}</span>
+                <span className="text-xs text-slate-500">
+                  {new Date(item.updated_at).toLocaleDateString()}
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-slate-500">priority {item.priority}</div>
+            </Link>
+            <CaseStatusMenu caseId={item.id} status={item.status} size="compact" />
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Permanently delete "${item.title}"? This removes its entire graph, evidence and history. This cannot be undone.`,
+                  )
+                ) {
+                  deleteCase.mutate(item.id);
+                }
+              }}
+              disabled={deleteCase.isPending && deleteCase.variables === item.id}
+              title="Delete case"
+              aria-label={`Delete case "${item.title}"`}
+              className="shrink-0 rounded px-2 py-1 text-xs text-slate-500 opacity-0 transition hover:bg-rose-900/30 hover:text-rose-400 group-hover:opacity-100 disabled:opacity-40"
+            >
+              {deleteCase.isPending && deleteCase.variables === item.id ? "…" : "Delete"}
+            </button>
+          </div>
         ))}
+        {deleteCase.isError && (
+          <p className="text-xs text-rose-400">Could not delete that case. Try again.</p>
+        )}
       </div>
     </div>
   );

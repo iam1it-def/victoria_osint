@@ -35,6 +35,7 @@ outcome here, not a degraded one.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -58,6 +59,23 @@ from app.models.enums import EntityType, LegalClass, Method, RelationshipType, S
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$")
 
 _SITES_PATH = Path(__file__).parent / "data" / "sherlock_sites.json"
+
+#: Sites are checked concurrently, not one full round-trip at a time — the connector's own
+#: ``rate_limit_per_second`` (see the descriptor below) already paces how fast requests are
+#: *dispatched* via `services.egress`'s shared per-source throttle lock, so this only bounds
+#: how many are in flight waiting on a slow/timing-out platform at once. Sequential checking
+#: was the single largest contributor to a run "taking forever": with a 20s egress timeout
+#: (``Settings.egress_timeout_seconds``) and dozens of sites, one slow or dead platform used
+#: to add its whole timeout to every check after it. Kept close to the site count (currently
+#: ~34) so a handful of dead platforms cost one timeout's worth of wall time, not several.
+_MAX_CONCURRENT_CHECKS = 16
+
+#: A tighter-than-default per-request timeout (`Settings.egress_timeout_seconds` is 20s).
+#: This is a yes/no existence probe, not a fetch worth waiting out a slow server for — and
+#: with the shared egress client's own retry policy (3 attempts, ~2s of backoff between
+#: them), one fully dead platform at the default timeout could stall the whole run for
+#: roughly a minute on its own, dwarfing every other site's real check time combined.
+_SITE_CHECK_TIMEOUT_SECONDS = 6.0
 
 CheckType = Literal["status", "error_body"]
 ExistsCheck = Literal["any", "field_present", "list_nonempty", "path_field_present"]
@@ -142,25 +160,29 @@ class UsernameEnumConnector(Connector):
         result = ConnectorResult()
         errors: dict[str, str] = {}
         hits: list[str] = []
+        semaphore = asyncio.Semaphore(_MAX_CONCURRENT_CHECKS)
 
-        for site in _load_sites():
+        async def probe(site: _Site) -> _Site | None:
             url = site.url.format(u=entity_value)
+            async with semaphore:
+                try:
+                    found = await self._check_site(ctx, site, url, result)
+                except ConnectorError as exc:
+                    if "404" in str(exc):
+                        return None  # not found on this platform — normal, not an error
+                    errors[site.name] = str(exc)
+                    return None
+                except Exception as exc:  # noqa: BLE001 - one platform's failure must not sink the rest
+                    errors[site.name] = f"unexpected response shape: {exc}"
+                    return None
+            return site if found else None
+
+        found_sites = await asyncio.gather(*(probe(site) for site in _load_sites()))
+
+        for site in found_sites:
+            if site is None:
+                continue
             profile_url = site.profile_url.format(u=entity_value)
-
-            try:
-                found = await self._check_site(ctx, site, url, result)
-            except ConnectorError as exc:
-                if "404" in str(exc):
-                    continue  # not found on this platform — normal, not an error
-                errors[site.name] = str(exc)
-                continue
-            except Exception as exc:  # noqa: BLE001 - one platform's failure must not sink the rest
-                errors[site.name] = f"unexpected response shape: {exc}"
-                continue
-
-            if not found:
-                continue
-
             hits.append(site.name)
             profile_value = f"{site.name}:{entity_value}"
             rationale = f"Public {site.name} profile with this exact handle"
@@ -197,14 +219,14 @@ class UsernameEnumConnector(Connector):
         ctx: ConnectorContext, site: _Site, url: str, result: ConnectorResult
     ) -> bool:
         if site.check == "error_body":
-            text, raw = await ctx.http.get_text(url)
+            text, raw = await ctx.http.get_text(url, timeout=_SITE_CHECK_TIMEOUT_SECONDS)
             result.raw.append(raw)
             return site.error_string not in text
 
         # check == "status": a 404 already raised ConnectorError before we get here.
         if site.response == "json":
-            payload, raw = await ctx.http.get_json(url)
+            payload, raw = await ctx.http.get_json(url, timeout=_SITE_CHECK_TIMEOUT_SECONDS)
         else:
-            payload, raw = await ctx.http.get_text(url)
+            payload, raw = await ctx.http.get_text(url, timeout=_SITE_CHECK_TIMEOUT_SECONDS)
         result.raw.append(raw)
         return _payload_indicates_exists(site, payload)

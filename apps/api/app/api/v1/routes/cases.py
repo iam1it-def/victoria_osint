@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
-from app.api.deps import CaseAdmin, CaseEditor, CaseReader, CurrentUser, GraphStoreDep, SessionDep
-from app.models.enums import CaseStatus, EntityType, SubjectType
+from app.api.deps import (
+    CaseAdmin,
+    CaseEditor,
+    CaseReader,
+    CurrentUser,
+    GraphStoreDep,
+    SessionDep,
+    get_case_for_user,
+    get_membership,
+)
+from app.models.enums import CaseStatus, EntityType, Method, Role, SubjectType, Verdict
 from app.models.graph import Case, Entity, Observation, Relationship, Source
 from app.models.run import InvestigationRun
 from app.models.user import WorkspaceMember
@@ -23,10 +33,12 @@ from app.schemas import (
     GraphOut,
     NodeOut,
     ObservationOut,
+    RelationshipCreate,
 )
 from app.services import normalize as norm
 from app.services.graph import GraphFilters
 from app.services.scoring import ScoredObservation, score_observations
+from app.services.ws_hub import broadcast
 
 router = APIRouter(tags=["cases"])
 
@@ -105,9 +117,24 @@ async def update_case(payload: CaseUpdate, case: CaseEditor, session: SessionDep
 
 
 @router.delete("/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def archive_case(case: CaseAdmin, session: SessionDep) -> None:
-    # Soft delete only. Destroying an investigation's evidence chain on a DELETE call is
-    # not a recoverable mistake; hard deletion is a separate, audited, owner-only action.
+async def archive_case(
+    case: CaseAdmin,
+    session: SessionDep,
+    hard: bool = Query(
+        default=False,
+        description="Permanently delete the case and everything in it, instead of archiving.",
+    ),
+) -> None:
+    if hard:
+        # Explicit opt-in only: an analyst clicking "delete this case" from the case list
+        # means gone, not merely hidden. Every child row (entities, relationships,
+        # observations, raw payloads, runs, notes, tags) cascades via ON DELETE CASCADE.
+        await session.delete(case)
+        await session.commit()
+        return
+    # Default is a soft delete. Destroying an investigation's evidence chain on a DELETE
+    # call is not a recoverable mistake by default; hard deletion above is the explicit,
+    # admin-only escape hatch.
     case.status = CaseStatus.ARCHIVED
     await session.commit()
 
@@ -286,6 +313,224 @@ async def get_entity_detail(
             for o in observations
         ],
         rationale=result.rationale,
+    )
+
+
+@router.delete("/cases/{case_id}/entities/{entity_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_entity(
+    entity_id: uuid.UUID,
+    case: CaseEditor,
+    session: SessionDep,
+    cascade: bool = Query(
+        default=False,
+        description=(
+            "false (default): remove only this entity — its own relationships go with it, "
+            "but every other entity stays on the graph, now standing alone if this was its "
+            "only link. true: also remove any entity that would be left with no remaining "
+            "path back to another node once this one is gone (a discovered branch that "
+            "existed only because of this entity)."
+        ),
+    ),
+) -> None:
+    entity = await session.get(Entity, entity_id)
+    if entity is None or entity.case_id != case.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "entity not found")
+
+    removal_ids = (
+        await _cascade_removal_set(session, case.id, entity_id) if cascade else {entity_id}
+    )
+    await _remove_entities(session, case, removal_ids)
+
+    await broadcast(
+        case.id,
+        {"type": "graph_delta", "case_id": str(case.id), "graph_version": case.graph_version},
+    )
+
+
+async def _cascade_removal_set(
+    session: SessionDep, case_id: uuid.UUID, entity_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """Follow outgoing relationships from ``entity_id`` and pull in every downstream entity
+    that would end up with no remaining incoming path once the starting entity is gone —
+    i.e. a branch of the graph that only exists *because of* it. An entity reachable from
+    elsewhere too is left untouched; only the edge to it is removed."""
+    rows = (
+        await session.execute(
+            select(Relationship.source_entity_id, Relationship.target_entity_id).where(
+                Relationship.case_id == case_id
+            )
+        )
+    ).all()
+    outgoing: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    incoming: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    for source_id, target_id in rows:
+        outgoing[source_id].append(target_id)
+        incoming[target_id].append(source_id)
+
+    to_remove = {entity_id}
+    changed = True
+    while changed:
+        changed = False
+        frontier = set()
+        for node in to_remove:
+            for nxt in outgoing.get(node, []):
+                if nxt in to_remove:
+                    continue
+                sources = incoming.get(nxt, [])
+                if sources and all(s in to_remove for s in sources):
+                    frontier.add(nxt)
+        if frontier:
+            to_remove |= frontier
+            changed = True
+    return to_remove
+
+
+async def _remove_entities(session: SessionDep, case: Case, entity_ids: set[uuid.UUID]) -> None:
+    """Delete a set of entities and everything that exists only to explain them:
+    their relationships (in or out) and the observations backing both. Entities cascade
+    their relationships via the FK's ON DELETE CASCADE, but ``Observation`` carries no FK
+    (it references entities *or* relationships by a plain subject id — see ``models.graph``),
+    so it needs explicit cleanup or a deleted node would leave orphaned provenance rows behind.
+    """
+    relationship_ids = (
+        await session.scalars(
+            select(Relationship.id).where(
+                Relationship.case_id == case.id,
+                (Relationship.source_entity_id.in_(entity_ids))
+                | (Relationship.target_entity_id.in_(entity_ids)),
+            )
+        )
+    ).all()
+
+    if relationship_ids:
+        await session.execute(
+            delete(Observation).where(
+                Observation.subject_type == SubjectType.RELATIONSHIP,
+                Observation.subject_id.in_(relationship_ids),
+            )
+        )
+    await session.execute(
+        delete(Observation).where(
+            Observation.subject_type == SubjectType.ENTITY,
+            Observation.subject_id.in_(entity_ids),
+        )
+    )
+    await session.execute(delete(Entity).where(Entity.id.in_(entity_ids)))
+    case.graph_version += 1
+    await session.commit()
+
+
+@router.post(
+    "/cases/{case_id}/relationships", response_model=EdgeOut, status_code=status.HTTP_201_CREATED
+)
+async def create_relationship(
+    payload: RelationshipCreate, case: CaseEditor, session: SessionDep
+) -> EdgeOut:
+    """Manually draw an edge between two existing entities — the analyst asserting a link
+    the connectors didn't find, same trust level as a manually-added entity (no upstream
+    observation; the analyst's say-so *is* the provenance)."""
+    if payload.source_entity_id == payload.target_entity_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "an entity cannot link to itself")
+
+    source_entity = await session.get(Entity, payload.source_entity_id)
+    target_entity = await session.get(Entity, payload.target_entity_id)
+    if (
+        source_entity is None
+        or target_entity is None
+        or source_entity.case_id != case.id
+        or target_entity.case_id != case.id
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "entity not found")
+
+    existing = await session.scalar(
+        select(Relationship).where(
+            Relationship.case_id == case.id,
+            Relationship.source_entity_id == payload.source_entity_id,
+            Relationship.target_entity_id == payload.target_entity_id,
+            Relationship.type == payload.type,
+        )
+    )
+    if existing is not None:
+        # Idempotent, mirroring create_entity's re-add behaviour.
+        return _edge_out(existing)
+
+    relationship = Relationship(
+        case_id=case.id,
+        source_entity_id=payload.source_entity_id,
+        target_entity_id=payload.target_entity_id,
+        type=payload.type,
+        directed=payload.directed,
+        confidence=payload.confidence,
+        method=Method.ANALYST_ASSERTION,
+        verdict=Verdict.CONFIRMED,
+        rationale=[{"reason": "manually linked by analyst"}],
+    )
+    session.add(relationship)
+    case.graph_version += 1
+    await session.commit()
+    await session.refresh(relationship)
+
+    await broadcast(
+        case.id,
+        {"type": "graph_delta", "case_id": str(case.id), "graph_version": case.graph_version},
+    )
+
+    return _edge_out(relationship)
+
+
+@router.delete("/relationships/{relationship_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_relationship(
+    relationship_id: uuid.UUID, session: SessionDep, user: CurrentUser
+) -> None:
+    """Cut a single edge without touching either entity it connects."""
+    relationship = await session.get(Relationship, relationship_id)
+    if relationship is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "relationship not found")
+    case = await _require_editor_for_case(session, user, relationship.case_id)
+
+    await session.execute(
+        delete(Observation).where(
+            Observation.subject_type == SubjectType.RELATIONSHIP,
+            Observation.subject_id == relationship.id,
+        )
+    )
+    await session.delete(relationship)
+    case.graph_version += 1
+    await session.commit()
+
+    await broadcast(
+        case.id,
+        {"type": "graph_delta", "case_id": str(case.id), "graph_version": case.graph_version},
+    )
+
+
+async def _require_editor_for_case(
+    session: SessionDep, user: CurrentUser, case_id: uuid.UUID
+) -> Case:
+    """Same role check as the ``CaseEditor`` dependency, for endpoints keyed off a child
+    row's id rather than ``{case_id}`` in the path (mirrors routes.annotations)."""
+    case = await get_case_for_user(session, user, case_id)
+    if user.is_superuser:
+        return case
+    membership = await get_membership(session, user, case.workspace_id)
+    assert membership is not None
+    if not Role(membership.role).can(Role.ANALYST):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "requires analyst role or higher in this workspace"
+        )
+    return case
+
+
+def _edge_out(relationship: Relationship) -> EdgeOut:
+    return EdgeOut(
+        id=relationship.id,
+        source=relationship.source_entity_id,
+        target=relationship.target_entity_id,
+        type=relationship.type,
+        confidence=relationship.confidence,
+        method=relationship.method,
+        verdict=relationship.verdict,
+        directed=relationship.directed,
     )
 
 

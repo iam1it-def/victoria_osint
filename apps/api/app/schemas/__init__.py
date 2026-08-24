@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.models.enums import CaseStatus, EntityType, Role, Verdict
+from app.models.enums import CaseStatus, EntityType, RelationshipType, Role, Verdict
 
 
 class ORMModel(BaseModel):
@@ -199,10 +199,23 @@ class EntityCreate(BaseModel):
     attributes: dict[str, Any] = {}
 
 
+class RelationshipCreate(BaseModel):
+    """Analyst-drawn edge — manual linking between two existing entities on the canvas."""
+
+    source_entity_id: uuid.UUID
+    target_entity_id: uuid.UUID
+    type: RelationshipType = RelationshipType.RELATED_TO
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    directed: bool = True
+
+
 class InvestigateRequest(BaseModel):
     selector: str = Field(min_length=1, max_length=1024)
     type: EntityType | None = None
-    depth: int = Field(default=2, ge=1, le=3)
+    #: Default is the platform's own ceiling (`Settings.max_run_depth`, currently 3): "dig
+    #: what you find, then dig what that finds" is the point of the correlation engine, not
+    #: an opt-in — a shallower run is still available by passing a smaller value explicitly.
+    depth: int = Field(default=3, ge=1, le=3)
     connectors: list[str] | None = None
 
 

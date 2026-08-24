@@ -19,6 +19,7 @@ import {
   Controls,
   MiniMap,
   ReactFlow,
+  type Connection,
   type Edge,
   type EdgeMouseHandler,
   type Node,
@@ -43,6 +44,9 @@ interface Props {
   selectedEdgeId: string | null;
   onSelect: (node: GraphNode | null) => void;
   onSelectEdge: (edge: GraphEdge | null) => void;
+  /** Fired when an analyst drags a connection between two nodes by hand — the caller
+   * decides the relationship type and actually creates it. */
+  onConnect?: (connection: Connection) => void;
 }
 
 interface EdgeData extends Record<string, unknown> {
@@ -122,6 +126,7 @@ export function GraphCanvas({
   selectedEdgeId,
   onSelect,
   onSelectEdge,
+  onConnect,
 }: Props) {
   // Layout is O(V+E) and runs on every graph change; memoising on the payload identity
   // keeps panning and selection from re-running it.
@@ -177,6 +182,7 @@ export function GraphCanvas({
       onNodeClick={handleNodeClick}
       onEdgeClick={handleEdgeClick}
       onPaneClick={handlePaneClick}
+      onConnect={onConnect}
       fitView
       minZoom={0.1}
       maxZoom={2}
